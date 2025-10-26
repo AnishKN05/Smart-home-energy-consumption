@@ -56,21 +56,20 @@ class EnergyConsumptionPredictor:
             input_data['timestamp'] = pd.to_datetime(input_data['timestamp'])
             input_data.set_index('timestamp', inplace=True)
         
-        # Create features (same as during training)
-        df_features = self.processor.create_features()
+        # Create features (without target shift for inference)
+        df_features = self.processor.create_features(include_target=False)
         
         # Get the most recent rows for prediction
         if len(df_features) > 0:
             # Get the last row for making next prediction
             X_pred = df_features.iloc[[-1]].drop(columns=['target'], errors='ignore')
-            
             # Scale features
             X_pred_scaled = self.processor.feature_scaler.transform(X_pred)
             
             # Reshape for LSTM if needed
             if self.model_type == 'lstm':
                 X_pred_scaled = X_pred_scaled.reshape((1, 1, X_pred_scaled.shape[1]))
-                
+                # Use the last available timestamp as context
             return X_pred_scaled, X_pred.index[0]
         
         return None, None
@@ -125,13 +124,19 @@ class EnergyConsumptionPredictor:
         """
         if initial_data is None:
             # Use the last available data point from the stored processor data
-            df_features = self.processor.create_features()
+            df_features = self.processor.create_features(include_target=False)
             initial_data = df_features.iloc[[-1]]
         
         forecasts = []
         current_data = initial_data.copy()
+
+        # Establish a deterministic starting timestamp (last known point)
+        if self.processor.data is not None and len(self.processor.data) > 0:
+            base_last_ts = self.processor.data.index[-1]
+        else:
+            base_last_ts = current_data.index[-1]
         
-        for _ in range(steps):
+        for step in range(steps):
             # Make prediction for next step
             prediction = self.predict(current_data)
             
@@ -139,10 +144,15 @@ class EnergyConsumptionPredictor:
                 print(f"Error in prediction: {prediction['error']}")
                 break
                 
+            # Advance timestamp deterministically by 1 hour each step
+            next_ts = pd.to_datetime(base_last_ts) + pd.Timedelta(hours=step + 1)
+
+            # Override returned timestamp to our scheduled next_ts
+            prediction['timestamp'] = next_ts.strftime('%Y-%m-%d %H:%M:%S')
+
             forecasts.append(prediction)
 
             # Build a minimal next row to extend the underlying data used for features
-            next_ts = pd.to_datetime(prediction['timestamp'])
             next_energy = prediction['energy_consumption']
 
             # Append the predicted point to the processor's underlying data to roll features forward
@@ -158,8 +168,8 @@ class EnergyConsumptionPredictor:
                 self.processor.data = self.processor.data[~self.processor.data.index.duplicated(keep='last')]
                 self.processor.data.sort_index(inplace=True)
 
-            # Recreate features and set current_data to the last row context
-            df_features = self.processor.create_features()
+            # Recreate features (without target) and set current_data to the last row context
+            df_features = self.processor.create_features(include_target=False)
             current_data = df_features.iloc[[-1]]
         
         return pd.DataFrame(forecasts)

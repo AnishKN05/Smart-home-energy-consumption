@@ -39,13 +39,14 @@ class EnergyDataProcessor:
         self.data.ffill(inplace=True)
         self.data.bfill(inplace=True)  # Backward fill any remaining NaNs
     
-    def create_features(self, target_column='energy_consumption', forecast_horizon=24):
+    def create_features(self, target_column='energy_consumption', forecast_horizon=24, include_target=True):
         """
         Create time series features from the timestamp index.
         
         Args:
             target_column (str): Name of the target variable column
             forecast_horizon (int): Number of hours to forecast ahead
+            include_target (bool): If True, create a shifted 'target' column for training. If False, omit target.
             
         Returns:
             pd.DataFrame: DataFrame with engineered features
@@ -72,17 +73,20 @@ class EnergyDataProcessor:
         for lag in [1, 2, 3, 24, 48, 168]:  # 1h, 2h, 3h, 24h, 48h, 1 week lags
             df[f'lag_{lag}'] = df[target_column].shift(lag)
         
-        # Create rolling statistics
+        # Create rolling statistics (use min_periods=1 so latest row is not NaN during inference)
         windows = [3, 24, 168]  # 3h, 24h, 1 week windows
         for window in windows:
-            df[f'rolling_mean_{window}'] = df[target_column].rolling(window=window).mean()
-            df[f'rolling_std_{window}'] = df[target_column].rolling(window=window).std()
+            df[f'rolling_mean_{window}'] = df[target_column].rolling(window=window, min_periods=1).mean()
+            df[f'rolling_std_{window}'] = df[target_column].rolling(window=window, min_periods=1).std()
         
-        # Create target variable (shifted by forecast_horizon)
-        df['target'] = df[target_column].shift(-forecast_horizon)
-        
-        # Drop rows with NaN values created by lag features
-        df.dropna(inplace=True)
+        # Create target variable (shifted by forecast_horizon) for training only
+        if include_target:
+            df['target'] = df[target_column].shift(-forecast_horizon)
+
+        # Drop rows with NaN values created by lag/rolling (and target if included)
+        # During training (include_target=True), it's OK to drop NaNs. During inference, keep all rows.
+        if include_target:
+            df.dropna(inplace=True)
         
         return df
     
